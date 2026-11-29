@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode, RefObject } from 'react'
+import type { ReactNode } from 'react'
 import {
   AlertTriangle, ArrowDownToLine, ArrowUpFromLine, Bell, Camera, Check, CheckCircle2,
   ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Cloud, CloudOff, Download, Ellipsis,
@@ -8,7 +8,8 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import CameraScanner from './components/CameraScanner'
-import { CategoryIcon, ToolTag } from './components/ToolTag'
+import { CategoryIcon, StatusChip, ToolCard, ToolRow } from './components/ToolTag'
+import { PhotoButtons, PhotoPicker, checkPhoto } from './components/PhotoPicker'
 import RepairView from './views/Repair'
 import NotificationsView from './views/Notifications'
 import MoreView from './views/More'
@@ -18,6 +19,7 @@ import {
 } from './lib/shared'
 import type { Condition, Employee, EventRecord, RepairRecord, ToolItem, ToolStatus } from './lib/shared'
 import { deleteToolPhoto, getToolPhoto, saveToolPhoto } from './lib/toolPhotos'
+import { repairPhotoKey, usePhotoUrls } from './lib/usePhotos'
 
 type Page = 'dashboard' | 'issue' | 'return' | 'repair' | 'inventory' | 'employees' | 'history' | 'sync' | 'settings' | 'notifications' | 'more'
 type DemoData = { version: 1; tools: ToolItem[]; employees: Employee[]; events: EventRecord[]; repairs: RepairRecord[]; categories: string[]; pendingCount: number; lastSync: string }
@@ -202,25 +204,13 @@ const tabs: { id: Page; match: Page[] }[] = [
 // Утсан дээр "Бусад" цэснээс нээгддэг хуудсууд буцах холбоостой.
 const morePages: Page[] = ['repair', 'notifications', 'employees', 'history', 'sync', 'settings']
 
-function useInView<T extends Element>(ref: RefObject<T | null>, active: boolean) {
-  const [inView, setInView] = useState(false)
-  useEffect(() => {
-    const element = ref.current
-    if (!active || !element || typeof IntersectionObserver === 'undefined') { setInView(false); return }
-    const observer = new IntersectionObserver(([entry]) => setInView(entry.isIntersecting), { threshold: 0.2 })
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [ref, active])
-  return inView
-}
-
 function App() {
   const [page, setPage] = useState<Page>('dashboard')
   const [demoData, setDemoData] = useState<DemoData>(() => readDemoData())
   const { tools, employees, events, repairs, categories, pendingCount, lastSync } = demoData
   const [storageAvailable, setStorageAvailable] = useState(true)
-  const [toolPhotoUrls, setToolPhotoUrls] = useState<Record<string, string>>({})
-  const [photoViewerToolId, setPhotoViewerToolId] = useState<string | null>(null)
+  const [photoVersion, setPhotoVersion] = useState(0)
+  const [viewer, setViewer] = useState<{ key: string; title: string } | null>(null)
   const [online, setOnline] = useState(navigator.onLine)
   const [toast, setToast] = useState<{ text: string; error?: boolean; id: number } | null>(null)
   const [scannerTarget, setScannerTarget] = useState<ScanTarget | null>(null)
@@ -241,18 +231,20 @@ function App() {
   const [issueToolQuery, setIssueToolQuery] = useState('')
   const [selectedToolIds, setSelectedToolIds] = useState<string[]>([])
   const [issueStaffConfirmed, setIssueStaffConfirmed] = useState(false)
+  const [issueSheetOpen, setIssueSheetOpen] = useState(false)
   const [returnQuery, setReturnQuery] = useState('')
-  const [returnToolId, setReturnToolId] = useState('')
   const [returnCategory, setReturnCategory] = useState('all')
+  const [returnToolId, setReturnToolId] = useState('')
   const [returnCondition, setReturnCondition] = useState<Condition>('good')
-  const [returnEmployeeConfirmed, setReturnEmployeeConfirmed] = useState(false)
-  const [returnStaffConfirmed, setReturnStaffConfirmed] = useState(false)
+  const [returnConfirmed, setReturnConfirmed] = useState(false)
+  const [returnPhoto, setReturnPhoto] = useState<File>()
+  const [returnNote, setReturnNote] = useState('')
+  const [returnSaving, setReturnSaving] = useState(false)
   const [dialog, setDialog] = useState<ToolItem | 'new' | null>(null)
   const [toolDetailsId, setToolDetailsId] = useState<string | null>(null)
-  const issueTicketRef = useRef<HTMLElement>(null)
-  const returnTicketRef = useRef<HTMLElement>(null)
-  const issueTicketVisible = useInView(issueTicketRef, page === 'issue')
-  const returnTicketVisible = useInView(returnTicketRef, page === 'return')
+
+  const toolPhotoUrls = usePhotoUrls(tools.filter(tool => tool.photoKey).map(tool => tool.id), photoVersion)
+  const repairPhotoUrls = usePhotoUrls(repairs.flatMap(item => item.photoKey ? [item.photoKey] : []), photoVersion)
 
   useEffect(() => {
     const onOnline = () => setOnline(true)
@@ -275,34 +267,6 @@ function App() {
   }, [demoData])
 
   useEffect(() => {
-    let cancelled = false
-    const objectUrls: string[] = []
-    const loadThumbnails = async () => {
-      const entries = await Promise.all(demoData.tools.filter(tool => tool.photoKey).map(async tool => {
-        try {
-          const image = await getToolPhoto(tool.id, 'thumbnail')
-          if (!image) return null
-          const url = URL.createObjectURL(image)
-          objectUrls.push(url)
-          return [tool.id, url] as const
-        } catch {
-          return null
-        }
-      }))
-      if (cancelled) {
-        objectUrls.forEach(url => URL.revokeObjectURL(url))
-        return
-      }
-      setToolPhotoUrls(Object.fromEntries(entries.filter((entry): entry is readonly [string, string] => entry !== null)))
-    }
-    void loadThumbnails()
-    return () => {
-      cancelled = true
-      objectUrls.forEach(url => URL.revokeObjectURL(url))
-    }
-  }, [demoData.tools])
-
-  useEffect(() => {
     if (!toast) return
     const timer = window.setTimeout(() => setToast(null), 4200)
     return () => window.clearTimeout(timer)
@@ -314,7 +278,7 @@ function App() {
     toolMatches(tool, inventorySearch, inventoryCategory, employees.find(employee => employee.id === tool.holderId)?.name ?? '')
     && (inventoryStatus === 'all' || tool.status === inventoryStatus)
   )), [tools, inventorySearch, inventoryCategory, inventoryStatus, employees])
-  const pageSize = 12
+  const pageSize = 20
   const pageCount = Math.max(1, Math.ceil(filteredTools.length / pageSize))
   const pageTools = filteredTools.slice((inventoryPage - 1) * pageSize, inventoryPage * pageSize)
 
@@ -383,7 +347,7 @@ function App() {
     setIssueEmployee(match)
   }
   const findIssueEmployee = () => acceptEmployeeCode(issueBarcode)
-  const changeIssueEmployee = () => { setIssueEmployee(null); setIssueEmployeePreview(null); setIssueBarcode(''); setIssueStaffConfirmed(false) }
+  const changeIssueEmployee = () => { setIssueEmployee(null); setIssueEmployeePreview(null); setIssueBarcode(''); setIssueStaffConfirmed(false); setIssueSheetOpen(false) }
 
   const toggleIssueTool = (id: string) => setSelectedToolIds(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id])
   const confirmIssue = () => {
@@ -397,50 +361,75 @@ function App() {
     resetIssue()
   }
 
-  const selectReturnTool = (tool: ToolItem) => {
+  const openReturn = (tool: ToolItem) => {
     if (!['issued', 'overdue'].includes(tool.status) || !tool.holderId) {
       showToast(`${tool.name} одоо "${statusLabels[tool.status]}" төлөвтэй тул буцаах боломжгүй.`, true)
       return
     }
-    if (returnToolId === tool.id) return
-    setReturnToolId(tool.id); setReturnEmployeeConfirmed(false); setReturnStaffConfirmed(false)
+    setReturnToolId(tool.id); setReturnCondition('good'); setReturnConfirmed(false); setReturnPhoto(undefined); setReturnNote('')
   }
 
-  const confirmReturn = () => {
+  const confirmReturn = async () => {
     const tool = tools.find(item => item.id === returnToolId)
     if (!tool || !tool.holderId || !['issued', 'overdue'].includes(tool.status)) return showToast('Буцаах багажаа сонгоно уу.', true)
-    if (!returnEmployeeConfirmed || !returnStaffConfirmed) return showToast('Хоёр баталгаажуулалтыг хоёуланг нь тэмдэглэнэ үү.', true)
+    if (!returnConfirmed) return showToast('Багажийг хүлээн авч шалгаснаа тэмдэглэнэ үү.', true)
     const nextStatus: ToolStatus = returnCondition === 'good' ? 'available' : returnCondition === 'damaged' ? 'damaged' : 'maintenance'
-    const repair: RepairRecord | undefined = nextStatus === 'available' ? undefined : {
-      id: Date.now() + 1, toolId: tool.id, kind: nextStatus === 'damaged' ? 'Механик гэмтэл' : 'Элэгдэл / үйлчилгээ',
-      note: 'Буцаалтын үед бүртгэсэн', date: new Date().toISOString(), status: 'open',
+    let repair: RepairRecord | undefined
+    if (nextStatus !== 'available') {
+      const id = Date.now() + 1
+      repair = {
+        id, toolId: tool.id, kind: nextStatus === 'damaged' ? 'Механик гэмтэл' : 'Элэгдэл / үйлчилгээ',
+        note: returnNote.trim() || 'Буцаалтын үед бүртгэсэн', date: new Date().toISOString(), status: 'open',
+      }
+      if (returnPhoto) {
+        setReturnSaving(true)
+        try {
+          await saveToolPhoto(repairPhotoKey(id), returnPhoto)
+          repair.photoKey = repairPhotoKey(id)
+        } catch {
+          setReturnSaving(false)
+          showToast('Гэмтлийн зургийг хадгалж чадсангүй. Зургийг хасаад дахин оролдоно уу.', true)
+          return
+        }
+        setReturnSaving(false)
+      }
     }
-    registerEvent('Буцаалт', tool.holderId, [tool.id], conditionLabels[returnCondition], current => current.map(item => item.id === tool.id ? { ...item, status: nextStatus, holderId: undefined } : item), repair)
+    const holderId = tool.holderId
+    registerEvent('Буцаалт', holderId, [tool.id], conditionLabels[returnCondition], current => current.map(item => item.id === tool.id ? { ...item, status: nextStatus, holderId: undefined } : item), repair)
+    if (repair?.photoKey) setPhotoVersion(value => value + 1)
     showToast(nextStatus === 'available' ? `${tool.code} буцаалт бүртгэгдлээ. Багаж бэлэн боллоо.` : `${tool.code} буцаалт бүртгэгдэж, засварын бүртгэл нээгдлээ.`)
     resetReturn()
   }
 
   const resetIssue = () => {
     setScannerTarget(null); setIssueBarcode(''); setIssueEmployee(null); setIssueEmployeePreview(null); setIssueStaffConfirmed(false)
-    setIssueToolQuery(''); setIssueCategory('all'); setSelectedToolIds([])
+    setIssueToolQuery(''); setIssueCategory('all'); setSelectedToolIds([]); setIssueSheetOpen(false)
   }
 
   const resetReturn = () => {
-    setScannerTarget(null); setReturnQuery(''); setReturnCategory('all'); setReturnToolId('')
-    setReturnCondition('good'); setReturnEmployeeConfirmed(false); setReturnStaffConfirmed(false)
+    setReturnToolId(''); setReturnCondition('good'); setReturnConfirmed(false); setReturnPhoto(undefined); setReturnNote(''); setReturnSaving(false)
   }
 
-  const requestRepair = (toolId: string, kind: string, note: string): string | null => {
+  const requestRepair = async (toolId: string, kind: string, note: string, photo?: File): Promise<string | null> => {
     const tool = tools.find(item => item.id === toolId)
     if (!tool) return 'Багаж бүртгэлээс олдсонгүй.'
     if (tool.status !== 'available' && tool.status !== 'damaged') return 'Зөвхөн бэлэн эсвэл гэмтэлтэй багажийг засварт илгээнэ.'
     const record: RepairRecord = { id: Date.now(), toolId, kind, note, date: new Date().toISOString(), status: 'open' }
+    if (photo) {
+      try {
+        await saveToolPhoto(repairPhotoKey(record.id), photo)
+        record.photoKey = repairPhotoKey(record.id)
+      } catch {
+        return 'Зургийг хадгалж чадсангүй. Зургийг хасаад дахин оролдоно уу.'
+      }
+    }
     setDemoData(current => ({
       ...current,
       tools: current.tools.map(item => item.id === toolId ? { ...item, status: 'maintenance' } : item),
       repairs: [record, ...current.repairs],
       pendingCount: current.pendingCount + 1,
     }))
+    if (record.photoKey) setPhotoVersion(value => value + 1)
     showToast(`${tool.name} засварт илгээгдлээ.`)
     return null
   }
@@ -456,6 +445,20 @@ function App() {
       pendingCount: current.pendingCount + 1,
     }))
     showToast(`${tool.name} засвар дууслаа. Багаж бэлэн боллоо.`)
+  }
+
+  const saveQuickPhoto = async (tool: ToolItem, file: File) => {
+    const problem = await checkPhoto(file)
+    if (problem) { showToast(problem, true); return }
+    try {
+      await saveToolPhoto(tool.id, file)
+    } catch {
+      showToast('Зургийг энэ төхөөрөмжид хадгалж чадсангүй. Хадгалах зайг шалгаад дахин оролдоно уу.', true)
+      return
+    }
+    setDemoData(current => ({ ...current, tools: current.tools.map(item => item.id === tool.id ? { ...item, photoKey: item.id } : item) }))
+    setPhotoVersion(value => value + 1)
+    showToast(`${tool.code} зураг хадгалагдлаа.`)
   }
 
   const exportCsv = () => {
@@ -480,12 +483,13 @@ function App() {
   const attentionTools = tools.filter(tool => ['overdue', 'damaged', 'lost', 'maintenance'].includes(tool.status))
   const attentionCount = attentionTools.length
   const lastIssueOf = (toolId: string) => events.find(event => event.type === 'Олголт' && event.toolIds.includes(toolId))
+  const openRepairOf = (toolId: string) => repairs.filter(item => item.toolId === toolId && item.status === 'open').sort((a, b) => b.date.localeCompare(a.date))[0]
   const holders = employees
     .map(employee => ({ employee, held: tools.filter(tool => tool.holderId === employee.id && (tool.status === 'issued' || tool.status === 'overdue')) }))
     .filter(entry => entry.held.length)
     .sort((a, b) => Number(b.held.some(tool => tool.status === 'overdue')) - Number(a.held.some(tool => tool.status === 'overdue')))
   const openFiltered = (status: string) => { setInventoryStatus(status); setInventoryPage(1); changePage('inventory') }
-  const startReturnFor = (tool: ToolItem) => { selectReturnTool(tool); changePage('return') }
+  const startReturnFor = (tool: ToolItem) => { changePage('return'); openReturn(tool) }
   const openAttention = (tool: ToolItem) => {
     if (tool.status === 'overdue') startReturnFor(tool)
     else if (tool.status === 'damaged' || tool.status === 'maintenance') changePage('repair')
@@ -495,6 +499,7 @@ function App() {
   const activeReturnHolder = employeeById(activeReturnTool?.holderId)
   const activeReturnIssue = activeReturnTool && lastIssueOf(activeReturnTool.id)
   const selectedDetailsTool = tools.find(tool => tool.id === toolDetailsId)
+  const detailsRepair = selectedDetailsTool && openRepairOf(selectedDetailsTool.id)
   const issueCandidates = tools.filter(tool => tool.status === 'available' && toolMatches(tool, issueToolQuery, issueCategory))
   const selectedTools = tools.filter(tool => selectedToolIds.includes(tool.id))
   const returnCandidates = tools.filter(tool => (tool.status === 'issued' || tool.status === 'overdue') && tool.holderId
@@ -553,7 +558,7 @@ function App() {
           <div className="appbar-tools">{net}{bell}</div>
         </header>
 
-        <main className="content">
+        <main className={`content page-${page}`}>
           <div className="page-head">
             <div className="page-title">
               {morePages.includes(page) && (
@@ -563,7 +568,7 @@ function App() {
               {page === 'dashboard' && <p>{todayHeading()}</p>}
             </div>
             <div className="page-actions">
-              {page === 'inventory' && <button className="btn btn-primary" onClick={() => setDialog('new')}><PackagePlus size={18} /> Багаж нэмэх</button>}
+              {page === 'inventory' && <button className="btn btn-primary desk-only" onClick={() => setDialog('new')}><PackagePlus size={18} /> Багаж нэмэх</button>}
               {page === 'history' && <button className="btn" onClick={exportCsv} disabled={!filteredEvents.length}><Download size={17} /> CSV татах</button>}
               <div className="head-tools">{net}{bell}</div>
             </div>
@@ -580,14 +585,12 @@ function App() {
             <div className="home">
               <div className="actions">
                 <button className="action is-out" onClick={() => changePage('issue')}>
-                  <span className="action-icon"><ScanBarcode size={30} strokeWidth={1.8} /></span>
-                  <span className="action-copy"><strong>Багаж олгох</strong><small>Ажилтны үнэмлэхийг уншуулж эхэлнэ</small></span>
-                  <ChevronRight className="action-go" size={22} />
+                  <span className="action-icon"><ScanBarcode size={28} strokeWidth={1.8} /></span>
+                  <span className="action-copy"><strong>Багаж олгох</strong><small>Үнэмлэх уншуулж эхэлнэ</small></span>
                 </button>
                 <button className="action is-in" onClick={() => changePage('return')}>
-                  <span className="action-icon"><ArrowDownToLine size={28} strokeWidth={1.8} /></span>
-                  <span className="action-copy"><strong>Багаж буцаах</strong><small>{issuedCount ? `${issuedCount} багаж ажилтнуудын гарт байна` : 'Гарт байгаа багаж алга'}</small></span>
-                  <ChevronRight className="action-go" size={22} />
+                  <span className="action-icon"><ArrowDownToLine size={26} strokeWidth={1.8} /></span>
+                  <span className="action-copy"><strong>Багаж буцаах</strong><small>{issuedCount ? `${issuedCount} багаж гарт байна` : 'Гарт багаж алга'}</small></span>
                 </button>
               </div>
 
@@ -628,12 +631,12 @@ function App() {
                             <span className="avatar">{initials(employee.name)}</span>
                             <span className="holder-name"><strong>{employee.name}</strong><small>{employee.department}</small></span>
                           </div>
-                          <div className="tag-stack">
+                          <div className="row-list">
                             {held.map(tool => {
                               const issued = lastIssueOf(tool.id)
                               return (
-                                <ToolTag key={tool.id} tool={tool} onClick={() => startReturnFor(tool)} label={`${tool.name} буцаах`}
-                                  meta={issued ? <>Олгосон {shortDate(issued.date)} {timeLabel(issued.date)}</> : undefined} />
+                                <ToolRow key={tool.id} tool={tool} photo={toolPhotoUrls[tool.id]} onClick={() => startReturnFor(tool)} label={`${tool.name} буцаах`}
+                                  meta={issued ? <>Олгосон {shortDate(issued.date)}</> : undefined} aside={<ChevronRight size={18} className="row-go" />} />
                               )
                             })}
                           </div>
@@ -649,10 +652,10 @@ function App() {
                     <span className="section-note">{attentionCount}</span>
                   </div>
                   {attentionTools.length ? (
-                    <div className="tag-stack">
+                    <div className="board row-list flush">
                       {attentionTools.map(tool => (
-                        <ToolTag key={tool.id} tool={tool} onClick={() => openAttention(tool)} label={`${tool.name}, ${statusLabels[tool.status]}`}
-                          meta={tool.holderId ? <><UserRound size={14} />{employeeById(tool.holderId)?.name}</> : undefined} />
+                        <ToolRow key={tool.id} tool={tool} photo={toolPhotoUrls[tool.id]} onClick={() => openAttention(tool)} label={`${tool.name}, ${statusLabels[tool.status]}`}
+                          meta={tool.holderId ? <><UserRound size={13} />{employeeById(tool.holderId)?.name}</> : undefined} aside={<ChevronRight size={18} className="row-go" />} />
                       ))}
                     </div>
                   ) : <EmptyState icon={CheckCircle2} text="Анхаарах багаж алга. Бүх багаж хэвийн байна." />}
@@ -670,101 +673,80 @@ function App() {
           )}
 
           {page === 'issue' && (
-            <div className="flow">
-              <div className="flow-main">
-                <section className="step">
-                  <StepHead no={1} title="Ажилтан" />
-                  {issueEmployee ? (
-                    <div className="idcard">
-                      <span className="avatar lg">{initials(issueEmployee.name)}</span>
-                      <span className="idcard-copy">
-                        <strong>{issueEmployee.name}</strong>
-                        <span>{issueEmployee.position}</span>
-                        <small>{issueEmployee.department}</small>
-                      </span>
-                      <span className="idcard-code"><small>Үнэмлэх</small><b>{issueEmployee.barcode}</b></span>
-                      <button className="btn btn-sm" onClick={changeIssueEmployee}>Солих</button>
-                    </div>
-                  ) : (
-                    <div className="board scan-board">
-                      <button className="btn btn-primary btn-lg btn-block" onClick={() => setScannerTarget('employee')}>
-                        <ScanBarcode size={22} /> Үнэмлэх уншуулах
-                      </button>
-                      <div className="or-line"><span>эсвэл кодыг гараар оруулах</span></div>
-                      <div className="input-row">
-                        <label className="field-icon">
-                          <Keyboard size={18} />
-                          <input
-                            id="employee-barcode"
-                            value={issueBarcode}
-                            onChange={event => { setIssueBarcode(event.target.value); setIssueEmployeePreview(null) }}
-                            onKeyDown={event => event.key === 'Enter' && findIssueEmployee()}
-                            placeholder="Баркод эсвэл дугаар"
-                            aria-label="Ажилтны баркод эсвэл дугаар"
-                            autoComplete="off"
-                          />
-                        </label>
-                        <button className="btn" onClick={findIssueEmployee}>Хайх</button>
-                      </div>
-                      {issueEmployeePreview && !issueEmployeePreview.active && (
-                        <p className="inline-alert"><AlertTriangle size={16} /> {issueEmployeePreview.name} идэвхгүй ажилтан тул багаж олгохгүй.</p>
-                      )}
-                      <p className="hint">Туршихад: 88001042</p>
-                    </div>
-                  )}
-                </section>
-
-                <section className="step">
-                  <StepHead no={2} title="Багаж сонгох" aside={selectedToolIds.length ? `${selectedToolIds.length} сонгосон` : `${issueCandidates.length} бэлэн`} />
-                  <div className="finder">
-                    <label className="field-icon">
-                      <Search size={18} />
-                      <input value={issueToolQuery} onChange={event => setIssueToolQuery(event.target.value)} placeholder="Нэр, код, ангиллаар хайх" aria-label="Багаж хайх" />
-                    </label>
-                    <CategoryChips value={issueCategory} categories={categories} onChange={setIssueCategory} />
+            <div className={`flow ${selectedTools.length ? 'has-bar' : ''}`}>
+              <section className="step">
+                <StepHead no={1} title="Ажилтан" />
+                {issueEmployee ? (
+                  <div className="idcard">
+                    <span className="avatar lg">{initials(issueEmployee.name)}</span>
+                    <span className="idcard-copy">
+                      <strong>{issueEmployee.name}</strong>
+                      <span>{issueEmployee.position}</span>
+                      <small>{issueEmployee.department}</small>
+                    </span>
+                    <span className="idcard-code"><small>Үнэмлэх</small><b>{issueEmployee.barcode}</b></span>
+                    <button className="btn btn-sm" onClick={changeIssueEmployee}>Солих</button>
                   </div>
-                  <div className="tag-list">
+                ) : (
+                  <div className="board scan-board">
+                    <button className="btn btn-primary btn-lg btn-block" onClick={() => setScannerTarget('employee')}>
+                      <ScanBarcode size={22} /> Үнэмлэх уншуулах
+                    </button>
+                    <div className="or-line"><span>эсвэл кодыг гараар оруулах</span></div>
+                    <div className="input-row">
+                      <label className="field-icon">
+                        <Keyboard size={18} />
+                        <input
+                          id="employee-barcode"
+                          value={issueBarcode}
+                          onChange={event => { setIssueBarcode(event.target.value); setIssueEmployeePreview(null) }}
+                          onKeyDown={event => event.key === 'Enter' && findIssueEmployee()}
+                          placeholder="Баркод эсвэл дугаар"
+                          aria-label="Ажилтны баркод эсвэл дугаар"
+                          autoComplete="off"
+                        />
+                      </label>
+                      <button className="btn" onClick={findIssueEmployee}>Хайх</button>
+                    </div>
+                    {issueEmployeePreview && !issueEmployeePreview.active && (
+                      <p className="inline-alert"><AlertTriangle size={16} /> {issueEmployeePreview.name} идэвхгүй ажилтан тул багаж олгохгүй.</p>
+                    )}
+                    <p className="hint">Туршихад: 88001042</p>
+                  </div>
+                )}
+              </section>
+
+              <section className="step">
+                <StepHead no={2} title="Багаж сонгох" aside={selectedToolIds.length ? `${selectedToolIds.length} сонгосон` : `${issueCandidates.length} бэлэн`} />
+                <div className="finder">
+                  <label className="field-icon">
+                    <Search size={18} />
+                    <input value={issueToolQuery} onChange={event => setIssueToolQuery(event.target.value)} placeholder="Нэр, код, ангиллаар хайх" aria-label="Багаж хайх" />
+                  </label>
+                  <CategoryChips value={issueCategory} categories={categories} onChange={setIssueCategory} />
+                </div>
+                {issueCandidates.length ? (
+                  <div className="card-grid">
                     {issueCandidates.map(tool => {
                       const on = selectedToolIds.includes(tool.id)
                       return (
-                        <ToolTag key={tool.id} tool={tool} selected={on} showStatus={false}
-                          control={<input type="checkbox" className="sr-only" checked={on} onChange={() => toggleIssueTool(tool.id)} aria-label={`${tool.name} сонгох`} />}
-                          aside={<span className="tick" aria-hidden="true"><Check size={18} strokeWidth={3} /></span>} />
+                        <ToolCard key={tool.id} tool={tool} photo={toolPhotoUrls[tool.id]} selected={on}
+                          control={<input type="checkbox" className="sr-only" checked={on} onChange={() => toggleIssueTool(tool.id)} aria-label={`${tool.name} сонгох`} />} />
                       )
                     })}
-                    {!issueCandidates.length && <EmptyState text="Хайлтад тохирох бэлэн багаж алга. Өөр нэр эсвэл ангиллаар хайж үзнэ үү." />}
                   </div>
-                </section>
-              </div>
+                ) : <EmptyState text="Хайлтад тохирох бэлэн багаж алга. Өөр нэр эсвэл ангиллаар хайж үзнэ үү." />}
+              </section>
 
-              <aside className="ticket" ref={issueTicketRef}>
-                <StepHead no={3} title="Баталгаажуулах" />
-                <dl className="ticket-rows">
-                  <div><dt>Ажилтан</dt><dd>{issueEmployee ? <><strong>{issueEmployee.name}</strong><small>{issueEmployee.id}</small></> : <span className="muted">Үнэмлэх уншуулаагүй</span>}</dd></div>
-                  <div><dt>Багаж</dt><dd>{selectedTools.length ? <strong>{selectedTools.length} багаж</strong> : <span className="muted">Сонгоогүй</span>}</dd></div>
-                </dl>
-                {selectedTools.length > 0 && (
-                  <ul className="ticket-list">
-                    {selectedTools.map(tool => (
-                      <li key={tool.id}>
-                        <span className="code">{tool.code}</span>
-                        <span className="ticket-name">{tool.name}</span>
-                        <button className="icon-btn sm" aria-label={`${tool.name} хасах`} onClick={() => toggleIssueTool(tool.id)}><X size={16} /></button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                <Confirm checked={issueStaffConfirmed} onChange={setIssueStaffConfirmed} title="Эвдрэлгүй, бүрэн бүтэн өгсөн" text="Олгохын өмнө багажийн бүрэн бүтэн байдлыг шалгасан" />
-                <button className="btn btn-primary btn-lg btn-block" onClick={confirmIssue} disabled={!issueEmployee || !selectedTools.length || !issueStaffConfirmed}>
-                  <CheckCircle2 size={20} /> Олголтыг бүртгэх
-                </button>
-                {(issueEmployee || selectedTools.length > 0) && <button className="btn btn-quiet btn-block" onClick={resetIssue}><X size={16} /> Цуцлах</button>}
-              </aside>
-
-              {selectedTools.length > 0 && !issueTicketVisible && (
-                <div className="flow-bar">
-                  <span><b>{selectedTools.length} багаж</b><small>{issueEmployee?.name ?? 'Ажилтан сонгоогүй'}</small></span>
-                  <button className="btn btn-primary" onClick={() => issueTicketRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>Үргэлжлүүлэх</button>
+              {selectedTools.length > 0 && (
+                <div className="action-bar">
+                  <span className="action-bar-info">
+                    <b>{selectedTools.length} багаж сонгосон</b>
+                    <small>{issueEmployee ? issueEmployee.name : 'Ажилтны үнэмлэх уншуулаагүй'}</small>
+                  </span>
+                  {issueEmployee
+                    ? <button className="btn btn-primary" onClick={() => { setIssueStaffConfirmed(false); setIssueSheetOpen(true) }}><ArrowUpFromLine size={18} /> Олгох</button>
+                    : <button className="btn btn-primary" onClick={() => setScannerTarget('employee')}><ScanBarcode size={18} /> Үнэмлэх</button>}
                 </div>
               )}
             </div>
@@ -772,82 +754,38 @@ function App() {
 
           {page === 'return' && (
             <div className="flow">
-              <div className="flow-main">
-                <section className="step">
-                  <StepHead no={1} title="Багаж сонгох" aside={`${returnCandidates.length} гарт байна`} />
-                  <div className="finder">
-                    <label className="field-icon">
-                      <Search size={18} />
-                      <input value={returnQuery} onChange={event => setReturnQuery(event.target.value)} placeholder="Багаж эсвэл ажилтны нэрээр хайх" aria-label="Буцаах багаж хайх" autoComplete="off" />
-                    </label>
-                    <CategoryChips value={returnCategory} categories={categories} onChange={setReturnCategory} />
-                  </div>
-                  <div className="tag-list">
-                    {returnCandidates.map(tool => {
-                      const on = returnToolId === tool.id
-                      return (
-                        <ToolTag key={tool.id} tool={tool} selected={on}
-                          control={<input type="radio" name="return-tool" className="sr-only" checked={on} onChange={() => selectReturnTool(tool)} aria-label={`${tool.name} буцаах`} />}
-                          meta={<><UserRound size={14} />{employeeById(tool.holderId)?.name ?? 'Тодорхойгүй'}</>}
-                          aside={<span className="tick" aria-hidden="true"><Check size={18} strokeWidth={3} /></span>} />
-                      )
-                    })}
-                    {!returnCandidates.length && <EmptyState text={returnQuery || returnCategory !== 'all' ? 'Хайлтад тохирох багаж алга.' : 'Ажилтнуудын гарт буцаах багаж алга.'} />}
-                  </div>
-                </section>
-
-                {activeReturnTool && (
-                  <section className="step">
-                    <StepHead no={2} title="Нөхцөл шалгах" />
-                    <div className="board holder-strip">
-                      <span className="avatar">{activeReturnHolder ? initials(activeReturnHolder.name) : '?'}</span>
-                      <span><small>Буцааж буй ажилтан</small><strong>{activeReturnHolder?.name ?? 'Тодорхойгүй'}</strong></span>
-                      <span className="holder-when"><small>Олгосон</small><strong>{activeReturnIssue ? dateLabel(activeReturnIssue.date) : '—'}</strong></span>
-                    </div>
-                    <fieldset className="conditions">
-                      <legend className="sr-only">Буцааж буй багажийн нөхцөл</legend>
-                      {([
-                        ['good', CheckCircle2, 'Бэлэн төлөвт шилжинэ'],
-                        ['maintenance', Wrench, 'Засварт шилжиж, засварын бүртгэл нээгдэнэ'],
-                        ['damaged', AlertTriangle, 'Гэмтэлтэй гэж тэмдэглэж, засварын бүртгэл нээгдэнэ'],
-                      ] as [Condition, LucideIcon, string][]).map(([condition, Icon, result]) => (
-                        <label key={condition} className={`condition c-${condition} ${returnCondition === condition ? 'is-on' : ''}`}>
-                          <input type="radio" className="sr-only" name="condition" value={condition} checked={returnCondition === condition} onChange={() => setReturnCondition(condition)} />
-                          <span className="condition-icon"><Icon size={22} /></span>
-                          <span className="condition-copy"><strong>{conditionLabels[condition]}</strong><small>{result}</small></span>
-                        </label>
-                      ))}
-                    </fieldset>
-                  </section>
-                )}
+              <div className="finder">
+                <label className="field-icon">
+                  <Search size={18} />
+                  <input value={returnQuery} onChange={event => setReturnQuery(event.target.value)} placeholder="Багаж эсвэл ажилтны нэрээр хайх" aria-label="Буцаах багаж хайх" autoComplete="off" />
+                </label>
+                <CategoryChips value={returnCategory} categories={categories} onChange={setReturnCategory} />
               </div>
-
-              <aside className="ticket" ref={returnTicketRef}>
-                <StepHead no={activeReturnTool ? 3 : 2} title="Баталгаажуулах" />
-                <dl className="ticket-rows">
-                  <div><dt>Багаж</dt><dd>{activeReturnTool ? <><strong>{activeReturnTool.name}</strong><small>{activeReturnTool.code}</small></> : <span className="muted">Сонгоогүй</span>}</dd></div>
-                  <div><dt>Ажилтан</dt><dd>{activeReturnHolder ? <strong>{activeReturnHolder.name}</strong> : <span className="muted">—</span>}</dd></div>
-                  <div><dt>Нөхцөл</dt><dd><strong>{conditionLabels[returnCondition]}</strong></dd></div>
-                </dl>
-                <Confirm checked={returnEmployeeConfirmed} disabled={!activeReturnTool} onChange={setReturnEmployeeConfirmed} title="Ажилтан буцааж өгсөн" text="Багажийг эзэмшигч нь өөрөө хүлээлгэж өгсөн" />
-                <Confirm checked={returnStaffConfirmed} disabled={!activeReturnTool} onChange={setReturnStaffConfirmed} title="Нөхцөлийг шалгасан" text="Агуулахын ажилтан багажийг үзэж шалгасан" />
-                <button className="btn btn-primary btn-lg btn-block" onClick={confirmReturn} disabled={!activeReturnTool || !returnEmployeeConfirmed || !returnStaffConfirmed}>
-                  <CheckCircle2 size={20} /> Буцаалтыг бүртгэх
-                </button>
-                {activeReturnTool && <button className="btn btn-quiet btn-block" onClick={resetReturn}><X size={16} /> Цуцлах</button>}
-              </aside>
-
-              {activeReturnTool && !returnTicketVisible && (
-                <div className="flow-bar">
-                  <span><b>{activeReturnTool.code}</b><small>{conditionLabels[returnCondition]}</small></span>
-                  <button className="btn btn-primary" onClick={() => returnTicketRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>Үргэлжлүүлэх</button>
+              <div className="section-head">
+                <h2>Буцаах багажаа дарна уу</h2>
+                <span className="section-note">{returnCandidates.length} гарт байна</span>
+              </div>
+              {returnCandidates.length ? (
+                <div className="card-grid">
+                  {returnCandidates.map(tool => (
+                    <ToolCard key={tool.id} tool={tool} photo={toolPhotoUrls[tool.id]} onClick={() => openReturn(tool)} label={`${tool.name} буцаах`}
+                      meta={<><UserRound size={13} />{employeeById(tool.holderId)?.name ?? 'Тодорхойгүй'}</>} />
+                  ))}
                 </div>
-              )}
+              ) : <EmptyState text={returnQuery || returnCategory !== 'all' ? 'Хайлтад тохирох багаж алга.' : 'Ажилтнуудын гарт буцаах багаж алга.'} />}
             </div>
           )}
 
           {page === 'repair' && (
-            <RepairView tools={tools} repairs={repairs} onRequest={requestRepair} onFinish={finishRepair} />
+            <RepairView
+              tools={tools}
+              repairs={repairs}
+              toolPhotos={toolPhotoUrls}
+              repairPhotos={repairPhotoUrls}
+              onRequest={requestRepair}
+              onFinish={finishRepair}
+              onView={(key, title) => setViewer({ key, title })}
+            />
           )}
 
           {page === 'notifications' && (
@@ -866,39 +804,35 @@ function App() {
 
           {page === 'inventory' && (
             <div className="records">
-              <div className="finder finder-row">
+              <div className="finder">
                 <label className="field-icon">
                   <Search size={18} />
                   <input value={inventorySearch} onChange={event => { setInventorySearch(event.target.value); setInventoryPage(1) }} placeholder="Нэр, код, эзэмшигчээр хайх" aria-label="Багаж хайх" />
                 </label>
-                <label className="select">
-                  <span className="sr-only">Ангилал</span>
-                  <select value={inventoryCategory} onChange={event => { setInventoryCategory(event.target.value); setInventoryPage(1) }}>
-                    <option value="all">Бүх ангилал</option>
-                    {categories.map(item => <option key={item} value={item}>{item}</option>)}
-                  </select>
-                  <ChevronDown size={16} />
-                </label>
-              </div>
-              <div className="chips" role="radiogroup" aria-label="Багажийн төлөв">
-                {(['all', ...statusOrder.filter(status => status !== 'retired' || countOf('retired'))] as string[]).map(value => (
-                  <button key={value} type="button" role="radio" aria-checked={inventoryStatus === value} className={`fchip ${inventoryStatus === value ? 'is-on' : ''}`} onClick={() => { setInventoryStatus(value); setInventoryPage(1) }}>
-                    {value === 'all' ? 'Бүгд' : statusLabels[value as ToolStatus]}
-                    <b>{value === 'all' ? tools.length : countOf(value as ToolStatus)}</b>
-                  </button>
-                ))}
+                <div className="chips" role="radiogroup" aria-label="Багажийн төлөв">
+                  <label className={`fchip select-chip ${inventoryCategory !== 'all' ? 'is-on' : ''}`}>
+                    <span className="sr-only">Ангилал</span>
+                    <select value={inventoryCategory} onChange={event => { setInventoryCategory(event.target.value); setInventoryPage(1) }}>
+                      <option value="all">Бүх ангилал</option>
+                      {categories.map(item => <option key={item} value={item}>{item}</option>)}
+                    </select>
+                    <ChevronDown size={15} />
+                  </label>
+                  {(['all', ...statusOrder.filter(status => status !== 'retired' || countOf('retired'))] as string[]).map(value => (
+                    <button key={value} type="button" role="radio" aria-checked={inventoryStatus === value} className={`fchip ${inventoryStatus === value ? 'is-on' : ''}`} onClick={() => { setInventoryStatus(value); setInventoryPage(1) }}>
+                      {value === 'all' ? 'Бүгд' : statusLabels[value as ToolStatus]}
+                      <b>{value === 'all' ? tools.length : countOf(value as ToolStatus)}</b>
+                    </button>
+                  ))}
+                </div>
               </div>
               {pageTools.length ? (
-                <div className="tag-grid">
+                <div className="card-grid">
                   {pageTools.map(tool => {
                     const holder = employeeById(tool.holderId)
                     return (
-                      <ToolTag key={tool.id} tool={tool} onOpen={() => setToolDetailsId(tool.id)}
-                        meta={<><span className="meta-item"><CategoryIcon category={tool.category} size={14} />{tool.category}</span>{holder && <span className="meta-item"><UserRound size={14} />{holder.name}</span>}</>}
-                        aside={<>
-                          {toolPhotoUrls[tool.id] && <ToolPhotoThumb src={toolPhotoUrls[tool.id]} alt={`${tool.name} зураг`} onClick={() => setPhotoViewerToolId(tool.id)} />}
-                          <button className="icon-btn" aria-label={`${tool.code} засах`} onClick={() => setDialog(tool)}><Pencil size={17} /></button>
-                        </>} />
+                      <ToolCard key={tool.id} tool={tool} photo={toolPhotoUrls[tool.id]} onClick={() => setToolDetailsId(tool.id)}
+                        meta={holder ? <><UserRound size={13} />{holder.name}</> : undefined} />
                     )
                   })}
                 </div>
@@ -913,6 +847,7 @@ function App() {
                   </div>
                 </div>
               )}
+              <button className="fab" onClick={() => setDialog('new')}><Plus size={22} strokeWidth={2.4} /><span>Багаж нэмэх</span></button>
             </div>
           )}
 
@@ -1022,7 +957,7 @@ function App() {
                 <dl className="board facts rows">
                   <div><dt>Нэр</dt><dd>MineTool</dd></div>
                   <div><dt>Хэл</dt><dd>Монгол</dd></div>
-                  <div><dt>Хувилбар</dt><dd>Демо 1.0</dd></div>
+                  <div><dt>Хувилбар</dt><dd>Демо 1.1</dd></div>
                 </dl>
               </section>
               <section className="section">
@@ -1057,6 +992,79 @@ function App() {
         })}
       </nav>
 
+      {issueSheetOpen && issueEmployee && selectedTools.length > 0 && (
+        <Overlay onClose={() => setIssueSheetOpen(false)} labelledBy="issue-title" className="sheet">
+          <DialogHead id="issue-title" title="Олголт баталгаажуулах" onClose={() => setIssueSheetOpen(false)} />
+          <div className="dialog-body">
+            <div className="person-strip">
+              <span className="avatar">{initials(issueEmployee.name)}</span>
+              <span className="person-strip-copy"><small>Авч буй ажилтан</small><strong>{issueEmployee.name}</strong><span>{issueEmployee.position}</span></span>
+              <span className="person-strip-code"><small>Үнэмлэх</small><b>{issueEmployee.barcode}</b></span>
+            </div>
+            <div>
+              <h3 className="dialog-sub">Олгох багаж ({selectedTools.length})</h3>
+              <div className="board row-list flush">
+                {selectedTools.map(tool => (
+                  <ToolRow key={tool.id} tool={tool} photo={toolPhotoUrls[tool.id]} showStatus={false}
+                    aside={<button className="icon-btn sm" aria-label={`${tool.name} хасах`} onClick={() => toggleIssueTool(tool.id)}><X size={17} /></button>} />
+                ))}
+              </div>
+            </div>
+            <Confirm checked={issueStaffConfirmed} onChange={setIssueStaffConfirmed} title="Эвдрэлгүй, бүрэн бүтэн өгсөн" text="Олгохын өмнө багажийн бүрэн бүтэн байдлыг шалгасан" />
+          </div>
+          <footer className="dialog-foot">
+            <button className="btn" onClick={() => setIssueSheetOpen(false)}>Буцах</button>
+            <button className="btn btn-primary" onClick={confirmIssue} disabled={!issueStaffConfirmed}><CheckCircle2 size={18} /> Олголтыг бүртгэх</button>
+          </footer>
+        </Overlay>
+      )}
+
+      {activeReturnTool && page === 'return' && (
+        <Overlay onClose={resetReturn} labelledBy="return-title" className="sheet">
+          <DialogHead id="return-title" title="Багаж буцаах" onClose={resetReturn} />
+          <div className="dialog-body">
+            <ToolRow tool={activeReturnTool} photo={toolPhotoUrls[activeReturnTool.id]} className="row-lg"
+              meta={<>
+                <span className="meta-item"><UserRound size={13} />{activeReturnHolder?.name ?? 'Тодорхойгүй'}</span>
+                {activeReturnIssue && <span className="meta-item">Олгосон {dateLabel(activeReturnIssue.date)}</span>}
+              </>} />
+            <fieldset className="conditions">
+              <legend className="field-legend">Багажийн нөхцөл</legend>
+              {([
+                ['good', CheckCircle2, 'Бэлэн болно'],
+                ['maintenance', Wrench, 'Засварт шилжинэ'],
+                ['damaged', AlertTriangle, 'Гэмтэлтэй гэж бүртгэнэ'],
+              ] as [Condition, LucideIcon, string][]).map(([condition, Icon, result]) => (
+                <label key={condition} className={`condition c-${condition} ${returnCondition === condition ? 'is-on' : ''}`}>
+                  <input type="radio" className="sr-only" name="condition" value={condition} checked={returnCondition === condition} onChange={() => setReturnCondition(condition)} />
+                  <span className="condition-icon"><Icon size={20} /></span>
+                  <span className="condition-copy"><strong>{conditionLabels[condition]}</strong><small>{result}</small></span>
+                </label>
+              ))}
+            </fieldset>
+            {returnCondition !== 'good' && (
+              <div className="damage">
+                <div className="field">
+                  <span>Гэмтлийн зураг <em>заавал биш</em></span>
+                  <PhotoPicker file={returnPhoto} onChange={setReturnPhoto} emptyText="Гэмтсэн хэсгийн зургийг авна уу" />
+                </div>
+                <label className="field">
+                  <span>Юу болсон бэ</span>
+                  <textarea rows={2} value={returnNote} onChange={event => setReturnNote(event.target.value)} placeholder="Жишээ: дискний хамгаалалт хагарсан" />
+                </label>
+              </div>
+            )}
+            <Confirm checked={returnConfirmed} onChange={setReturnConfirmed} title="Хүлээн авч, шалгасан" text="Багажийг ажилтнаас хүлээн авч, нөхцөлийг нь үзсэн" />
+          </div>
+          <footer className="dialog-foot">
+            <button className="btn" onClick={resetReturn}>Болих</button>
+            <button className="btn btn-primary" onClick={() => void confirmReturn()} disabled={!returnConfirmed || returnSaving}>
+              <CheckCircle2 size={18} /> {returnSaving ? 'Хадгалж байна…' : 'Буцаалтыг бүртгэх'}
+            </button>
+          </footer>
+        </Overlay>
+      )}
+
       {scannerTarget && (
         <CameraScanner
           title="Ажилтны үнэмлэх уншуулах"
@@ -1065,21 +1073,23 @@ function App() {
           onClose={() => setScannerTarget(null)}
         />
       )}
-      {photoViewerToolId && (
-        <ToolPhotoViewer tool={tools.find(tool => tool.id === photoViewerToolId)} onClose={() => setPhotoViewerToolId(null)} />
-      )}
       {selectedDetailsTool && (
         <ToolDetailsDialog
           tool={selectedDetailsTool}
           holder={employeeById(selectedDetailsTool.holderId)}
           photoUrl={toolPhotoUrls[selectedDetailsTool.id]}
+          openRepair={detailsRepair}
+          repairPhotoUrl={detailsRepair?.photoKey ? repairPhotoUrls[detailsRepair.photoKey] : undefined}
           events={events.filter(event => event.toolIds.includes(selectedDetailsTool.id))}
           employees={employees}
           tools={tools}
+          onPhoto={file => void saveQuickPhoto(selectedDetailsTool, file)}
+          onView={(key, title) => setViewer({ key, title })}
           onEdit={() => { setToolDetailsId(null); setDialog(selectedDetailsTool) }}
           onClose={() => setToolDetailsId(null)}
         />
       )}
+      {viewer && <PhotoViewer photoKey={viewer.key} title={viewer.title} onClose={() => setViewer(null)} />}
       {toast && (
         <div key={toast.id} className={`toast ${toast.error ? 'is-error' : ''}`} role={toast.error ? 'alert' : 'status'}>
           {toast.error ? <AlertTriangle size={19} /> : <CheckCircle2 size={19} />}
@@ -1107,6 +1117,7 @@ function App() {
                 ...current,
                 tools: isNew ? [...current.tools, tool] : current.tools.map(item => item.id === tool.id ? tool : item),
               }))
+              if (photoChange.file || photoChange.remove) setPhotoVersion(value => value + 1)
               showToast(isNew ? `${tool.code} бүртгэлд нэмэгдлээ.` : `${tool.code} хадгалагдлаа.`)
             } catch (error) {
               if (error instanceof Error && error.message.startsWith('Багаж')) throw error
@@ -1121,10 +1132,13 @@ function App() {
 
 function BrandMark() {
   return (
-    <svg className="brand-mark" viewBox="0 0 36 36" aria-hidden="true">
-      <path d="M12 5h17a3 3 0 0 1 3 3v20a3 3 0 0 1-3 3H12l-8-8V13z" fill="var(--hivis)" />
-      <circle cx="11.5" cy="18" r="3" fill="var(--rail)" />
-      <path d="M18 13h9M18 18h9M18 23h6" stroke="var(--rail)" strokeWidth="2.4" strokeLinecap="round" />
+    <svg className="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+      <rect width="64" height="64" rx="14" fill="var(--hivis)" />
+      <g transform="rotate(-14 32 32)">
+        <path d="M22 11.5h20l6.5 6.5v31.5a3.5 3.5 0 0 1-3.5 3.5H19a3.5 3.5 0 0 1-3.5-3.5V18z" fill="var(--rail)" />
+        <circle cx="32" cy="19.5" r="3.8" fill="var(--hivis)" />
+        <path transform="translate(18.2 22.9) scale(1.15)" d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" fill="var(--hivis)" stroke="var(--hivis)" strokeWidth="0.6" strokeLinejoin="round" />
+      </g>
     </svg>
   )
 }
@@ -1191,12 +1205,6 @@ function EmptyState({ text, icon: Icon = Search }: { text: string; icon?: Lucide
   return <div className="empty"><Icon size={20} /><span>{text}</span></div>
 }
 
-function ToolPhotoThumb({ src, alt, onClick }: { src?: string; alt: string; onClick?: () => void }) {
-  const contents = src ? <img src={src} alt={alt} loading="lazy" /> : <ImageIcon size={18} />
-  if (onClick) return <button type="button" className="thumb" aria-label={`${alt} томоор харах`} onClick={onClick}>{contents}</button>
-  return <span className="thumb">{contents}</span>
-}
-
 function Overlay({ onClose, children, labelledBy, className = '', as = 'section', onSubmit }: { onClose: () => void; children: ReactNode; labelledBy: string; className?: string; as?: 'section' | 'form'; onSubmit?: (event: React.FormEvent<HTMLFormElement>) => void }) {
   const closeRef = useRef(onClose)
   closeRef.current = onClose
@@ -1225,14 +1233,13 @@ function DialogHead({ id, title, onClose }: { id: string; title: string; onClose
   )
 }
 
-function ToolPhotoViewer({ tool, onClose }: { tool?: ToolItem; onClose: () => void }) {
+function PhotoViewer({ photoKey, title, onClose }: { photoKey: string; title: string; onClose: () => void }) {
   const [photoUrl, setPhotoUrl] = useState<string>()
   const [error, setError] = useState(false)
   useEffect(() => {
     let active = true
     let objectUrl: string | undefined
-    if (!tool?.photoKey) return () => { active = false }
-    void getToolPhoto(tool.id, 'original').then(photo => {
+    void getToolPhoto(photoKey, 'original').then(photo => {
       if (!active) return
       if (!photo) { setError(true); return }
       objectUrl = URL.createObjectURL(photo)
@@ -1242,28 +1249,62 @@ function ToolPhotoViewer({ tool, onClose }: { tool?: ToolItem; onClose: () => vo
       active = false
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [tool?.id, tool?.photoKey])
+  }, [photoKey])
 
   return (
     <Overlay onClose={onClose} labelledBy="photo-title" className="photo-dialog">
-      <DialogHead id="photo-title" title={tool ? `${tool.code} ${tool.name}` : 'Багажийн зураг'} onClose={onClose} />
+      <DialogHead id="photo-title" title={title} onClose={onClose} />
       {photoUrl
-        ? <img className="photo-full" src={photoUrl} alt={`${tool?.name ?? 'Багаж'} бүрэн зураг`} />
+        ? <img className="photo-full" src={photoUrl} alt={title} />
         : <div className="empty"><ImageIcon size={22} /><span>{error ? 'Зургийг уншиж чадсангүй.' : 'Зураг ачаалж байна…'}</span></div>}
     </Overlay>
   )
 }
 
-function ToolDetailsDialog({ tool, holder, photoUrl, events, employees, tools, onEdit, onClose }: { tool: ToolItem; holder?: Employee; photoUrl?: string; events: EventRecord[]; employees: Employee[]; tools: ToolItem[]; onEdit: () => void; onClose: () => void }) {
+function ToolDetailsDialog({ tool, holder, photoUrl, openRepair, repairPhotoUrl, events, employees, tools, onPhoto, onView, onEdit, onClose }: {
+  tool: ToolItem
+  holder?: Employee
+  photoUrl?: string
+  openRepair?: RepairRecord
+  repairPhotoUrl?: string
+  events: EventRecord[]
+  employees: Employee[]
+  tools: ToolItem[]
+  onPhoto: (file: File) => void
+  onView: (key: string, title: string) => void
+  onEdit: () => void
+  onClose: () => void
+}) {
   return (
-    <Overlay onClose={onClose} labelledBy="tool-details-title">
-      <DialogHead id="tool-details-title" title={tool.name} onClose={onClose} />
+    <Overlay onClose={onClose} labelledBy="tool-details-title" className="details">
+      <DialogHead id="tool-details-title" title={tool.code} onClose={onClose} />
       <div className="dialog-body">
-        {photoUrl && <img className="details-photo" src={photoUrl} alt={`${tool.name} зураг`} />}
-        <ToolTag tool={tool} className="tag-lg" />
-        <dl className="facts rows">
+        <div className={`details-photo s-${tool.status}`}>
+          {photoUrl
+            ? <button type="button" className="details-photo-btn" onClick={() => onView(tool.id, `${tool.code} ${tool.name}`)} aria-label="Зургийг томоор харах"><img src={photoUrl} alt={tool.name} /></button>
+            : <span className="photo-none"><CategoryIcon category={tool.category} size={46} /><small>Зураг оруулаагүй</small></span>}
+        </div>
+        <div className="details-head">
+          <h3>{tool.name}</h3>
+          <StatusChip status={tool.status} />
+        </div>
+        <PhotoButtons onPick={onPhoto} label={photoUrl ? 'Зураг солих' : 'Зураг авах'} compact />
+        <dl className="board facts rows">
+          <div><dt>Ангилал</dt><dd>{tool.category}</dd></div>
           <div><dt>Эзэмшигч</dt><dd>{holder ? holder.name : <span className="muted">Агуулахад</span>}</dd></div>
         </dl>
+        {openRepair && (
+          <section className="repair-box">
+            <h4><Wrench size={16} />{openRepair.kind}</h4>
+            <p>{openRepair.note || 'Тайлбар оруулаагүй'}</p>
+            <small>Нээсэн {dateLabel(openRepair.date)}</small>
+            {repairPhotoUrl && openRepair.photoKey && (
+              <button type="button" className="damage-thumb" onClick={() => onView(openRepair.photoKey!, 'Гэмтлийн зураг')} aria-label="Гэмтлийн зургийг томоор харах">
+                <img src={repairPhotoUrl} alt="Гэмтлийн зураг" />
+              </button>
+            )}
+          </section>
+        )}
         <h3 className="dialog-sub">Сүүлийн хөдөлгөөн</h3>
         <LogList events={events.slice(0, 5)} tools={tools} employees={employees} showDate />
       </div>

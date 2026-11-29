@@ -1,23 +1,29 @@
 import { useState } from 'react'
-import { AlertTriangle, Check, CheckCircle2, ClipboardList, Search, Wrench } from 'lucide-react'
-import { ToolTag } from '../components/ToolTag'
+import { AlertTriangle, CheckCircle2, ClipboardList, Search, Wrench } from 'lucide-react'
+import { ToolCard, ToolRow } from '../components/ToolTag'
+import { PhotoPicker } from '../components/PhotoPicker'
 import { dateLabel, repairKinds } from '../lib/shared'
 import type { RepairRecord, ToolItem } from '../lib/shared'
 
 type Tab = 'active' | 'request' | 'history'
 
-export default function RepairView({ tools, repairs, onRequest, onFinish }: {
+export default function RepairView({ tools, repairs, toolPhotos, repairPhotos, onRequest, onFinish, onView }: {
   tools: ToolItem[]
   repairs: RepairRecord[]
-  onRequest: (toolId: string, kind: string, note: string) => string | null
+  toolPhotos: Record<string, string>
+  repairPhotos: Record<string, string>
+  onRequest: (toolId: string, kind: string, note: string, photo?: File) => Promise<string | null>
   onFinish: (toolId: string) => void
+  onView: (key: string, title: string) => void
 }) {
   const [tab, setTab] = useState<Tab>('active')
   const [toolId, setToolId] = useState('')
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState(repairKinds[0])
   const [note, setNote] = useState('')
+  const [photo, setPhoto] = useState<File>()
   const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
 
   const inRepair = tools.filter(tool => tool.status === 'maintenance' || tool.status === 'damaged')
   const requestable = tools.filter(tool => (tool.status === 'available' || tool.status === 'damaged')
@@ -26,12 +32,15 @@ export default function RepairView({ tools, repairs, onRequest, onFinish }: {
   const openRecord = (id: string) => repairs.filter(item => item.toolId === id && item.status === 'open').sort((a, b) => b.date.localeCompare(a.date))[0]
   const history = [...repairs].sort((a, b) => b.date.localeCompare(a.date))
   const toolOf = (id: string) => tools.find(tool => tool.id === id)
+  const chosen = toolOf(toolId)
 
-  const submit = () => {
+  const submit = async () => {
     if (!toolId) return setError('Засварт илгээх багажаа сонгоно уу.')
-    const message = onRequest(toolId, kind, note.trim())
+    setSaving(true)
+    const message = await onRequest(toolId, kind, note.trim(), photo)
+    setSaving(false)
     if (message) return setError(message)
-    setError(''); setToolId(''); setNote(''); setQuery(''); setTab('active')
+    setError(''); setToolId(''); setNote(''); setQuery(''); setPhoto(undefined); setTab('active')
   }
 
   return (
@@ -46,14 +55,22 @@ export default function RepairView({ tools, repairs, onRequest, onFinish }: {
         <div className="repair-list">
           {inRepair.map(tool => {
             const record = openRecord(tool.id)
+            const damage = record?.photoKey ? repairPhotos[record.photoKey] : undefined
             return (
-              <article className="repair-item" key={tool.id}>
-                <ToolTag tool={tool} meta={<><Wrench size={14} />{record?.kind ?? 'Засвар'}</>} />
+              <article className="board repair-item" key={tool.id}>
+                <ToolRow tool={tool} photo={toolPhotos[tool.id]} meta={<><Wrench size={13} />{record?.kind ?? 'Засвар'}</>} />
                 <div className="repair-note">
-                  <p>{record?.note || 'Тайлбар оруулаагүй'}</p>
-                  {record && <small>Нээсэн {dateLabel(record.date)}</small>}
-                  <button className="btn btn-sm" onClick={() => onFinish(tool.id)}><CheckCircle2 size={16} /> Засвар дууссан</button>
+                  {damage && record?.photoKey && (
+                    <button type="button" className="damage-thumb" onClick={() => onView(record.photoKey!, `${tool.code} гэмтлийн зураг`)} aria-label="Гэмтлийн зургийг томоор харах">
+                      <img src={damage} alt="Гэмтлийн зураг" />
+                    </button>
+                  )}
+                  <div className="repair-text">
+                    <p>{record?.note || 'Тайлбар оруулаагүй'}</p>
+                    {record && <small>Нээсэн {dateLabel(record.date)}</small>}
+                  </div>
                 </div>
+                <button className="btn btn-block" onClick={() => onFinish(tool.id)}><CheckCircle2 size={17} /> Засвар дууссан</button>
               </article>
             )
           })}
@@ -63,20 +80,19 @@ export default function RepairView({ tools, repairs, onRequest, onFinish }: {
       {tab === 'request' && (
         <div className="request">
           <section className="step">
-            <header className="step-head"><span className="step-no" aria-hidden="true">1</span><h2>Багаж сонгох</h2></header>
+            <header className="step-head"><span className="step-no" aria-hidden="true">1</span><h2>Багаж сонгох</h2>{chosen && <span className="step-aside">{chosen.code}</span>}</header>
             <label className="field-icon">
               <Search size={18} />
               <input value={query} onChange={event => setQuery(event.target.value)} placeholder="Нэр эсвэл кодоор хайх" aria-label="Багаж хайх" />
             </label>
-            <div className="tag-list short">
+            <div className="card-grid scroll">
               {requestable.map(tool => (
-                <ToolTag key={tool.id} tool={tool} selected={toolId === tool.id}
-                  control={<input type="radio" name="repair-tool" className="sr-only" checked={toolId === tool.id} onChange={() => { setToolId(tool.id); setError('') }} aria-label={`${tool.name} сонгох`} />}
-                  aside={<span className="tick" aria-hidden="true"><Check size={18} strokeWidth={3} /></span>} />
+                <ToolCard key={tool.id} tool={tool} photo={toolPhotos[tool.id]} selected={toolId === tool.id}
+                  control={<input type="radio" name="repair-tool" className="sr-only" checked={toolId === tool.id} onChange={() => { setToolId(tool.id); setError('') }} aria-label={`${tool.name} сонгох`} />} />
               ))}
-              {!requestable.length && <div className="empty"><Search size={20} /><span>Засварт илгээж болох багаж олдсонгүй.</span></div>}
             </div>
-            <p className="hint">Ажилтны гарт байгаа багажийг эхлээд «Буцаах» хэсгээр хүлээн авч, нөхцөлийг нь «Засвар шаардлагатай» гэж бүртгэнэ.</p>
+            {!requestable.length && <div className="empty"><Search size={20} /><span>Засварт илгээж болох багаж олдсонгүй.</span></div>}
+            <p className="hint">Ажилтны гарт байгаа багажийг «Буцаах» хэсгээр хүлээн авч, нөхцөлийг нь «Засвар шаардлагатай» гэж бүртгэнэ.</p>
           </section>
           <section className="step">
             <header className="step-head"><span className="step-no" aria-hidden="true">2</span><h2>Асуудал</h2></header>
@@ -89,8 +105,12 @@ export default function RepairView({ tools, repairs, onRequest, onFinish }: {
               <span>Тайлбар</span>
               <textarea rows={3} value={note} onChange={event => setNote(event.target.value)} placeholder="Юу эвдэрсэн, юу хийх шаардлагатай вэ" />
             </label>
+            <div className="field">
+              <span>Гэмтлийн зураг <em>заавал биш</em></span>
+              <PhotoPicker file={photo} onChange={setPhoto} emptyText="Гэмтсэн хэсгийн зургийг авна уу" />
+            </div>
             {error && <p className="form-error"><AlertTriangle size={15} />{error}</p>}
-            <button className="btn btn-primary btn-lg btn-block" onClick={submit} disabled={!toolId}><Wrench size={18} /> Засварт илгээх</button>
+            <button className="btn btn-primary btn-lg btn-block" onClick={() => void submit()} disabled={!toolId || saving}><Wrench size={18} /> {saving ? 'Хадгалж байна…' : 'Засварт илгээх'}</button>
           </section>
         </div>
       )}

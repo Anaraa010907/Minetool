@@ -3,7 +3,7 @@ export type Condition = 'good' | 'damaged' | 'maintenance'
 export type Employee = { id: string; name: string; department: string; position: string; barcode: string; active: boolean }
 export type ToolItem = { id: string; code: string; name: string; category: string; status: ToolStatus; holderId?: string; photoKey?: string }
 export type EventRecord = { id: number; type: 'Олголт' | 'Буцаалт'; date: string; employeeId: string; toolIds: string[]; condition?: string }
-export type RepairRecord = { id: number; toolId: string; kind: string; note: string; date: string; status: 'open' | 'done'; doneDate?: string }
+export type RepairRecord = { id: number; toolId: string; kind: string; note: string; date: string; status: 'open' | 'done'; doneDate?: string; photoKey?: string }
 
 export const repairKinds = ['Механик гэмтэл', 'Цахилгааны гэмтэл', 'Элэгдэл / үйлчилгээ', 'Бусад']
 
@@ -38,4 +38,5 @@ export const isRepair = (value: unknown): value is RepairRecord => {
   return typeof v.id === 'number' && typeof v.toolId === 'string' && typeof v.kind === 'string' && typeof v.note === 'string'
     && typeof v.date === 'string' && !Number.isNaN(Date.parse(v.date)) && (v.status === 'open' || v.status === 'done')
     && (v.doneDate === undefined || typeof v.doneDate === 'string')
+    && (v.photoKey === undefined || typeof v.photoKey === 'string')
 }
